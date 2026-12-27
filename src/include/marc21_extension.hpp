@@ -42,6 +42,10 @@ void RegisterMarcZ3950(ExtensionLoader &loader);
 //! Table function marc_xslt_functions() plus the marc_xslt_stylesheet /
 //! marc_xslt_library scalars over the embedded crosswalk registry.
 void RegisterMarcXslt(ExtensionLoader &loader);
+//! Scalars marc_biblatex(leader, fields) / marc_bibtex(leader, fields) â one
+//! record as BibLaTeX / BibTeX text â and the read_bib(path) table function,
+//! over the BibTeX core in src/core/bibtex.cpp (marc/bibtex.hpp).
+void RegisterMarcBib(ExtensionLoader &loader);
 
 class Marc21Extension : public Extension {
 public:
@@ -51,3 +55,4 @@ public:
 };
 
 } // namespace duckdb
+

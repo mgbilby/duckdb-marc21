@@ -8,9 +8,15 @@ project(${TARGET_NAME})
 
 include_directories(src/include)
 
-# Embed src/macros.sql, plus every src/macros/*.sql (sorted), as one
-# raw-string header at configure time.
-file(READ ${CMAKE_CURRENT_SOURCE_DIR}/src/macros.sql MARC21_MACROS_SQL)
+# Embed every src/macros.d/*.sql (sorted), plus every src/macros/*.sql
+# (sorted), as one raw-string header at configure time.
+file(GLOB MARC21_BASE_MACRO_FILES ${CMAKE_CURRENT_SOURCE_DIR}/src/macros.d/*.sql)
+list(SORT MARC21_BASE_MACRO_FILES)
+set(MARC21_MACROS_SQL "")
+foreach(MARC21_MACRO_FILE ${MARC21_BASE_MACRO_FILES})
+  file(READ ${MARC21_MACRO_FILE} MARC21_ONE_MACRO_FILE)
+  string(APPEND MARC21_MACROS_SQL "\n" "${MARC21_ONE_MACRO_FILE}")
+endforeach()
 file(GLOB MARC21_EXTRA_MACRO_FILES ${CMAKE_CURRENT_SOURCE_DIR}/src/macros/*.sql)
 list(SORT MARC21_EXTRA_MACRO_FILES)
 foreach(MARC21_MACRO_FILE ${MARC21_EXTRA_MACRO_FILES})
@@ -32,7 +38,7 @@ foreach(MARC21_MACRO_FILE ${MARC21_V2_MACRO_FILES})
 endforeach()
 
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/marc21_gen/marc/macros_sql.hpp
-     "// GENERATED from src/macros.sql by CMake; do not edit.\n#pragma once\nnamespace marc {\ninline constexpr const char *MACROS_SQL = R\"MARCSQL(\n${MARC21_MACROS_SQL})MARCSQL\";\n"
+     "// GENERATED from src/macros.d/*.sql by CMake; do not edit.\n#pragma once\nnamespace marc {\ninline constexpr const char *MACROS_SQL = R\"MARCSQL(\n${MARC21_MACROS_SQL})MARCSQL\";\n"
      "inline constexpr const char *MACROS_V2_SQL = R\"MARCSQLV2(\n${MARC21_MACROS_V2_SQL})MARCSQLV2\";\n} // namespace marc\n")
 
 # Embed the XSLT crosswalk catalog (xslt/registry.tsv), every stylesheet it
@@ -128,6 +134,7 @@ set(EXTENSION_SOURCES
     src/marc_extension.cpp
     src/marc_copy.cpp
     src/marc_scalars.cpp
+    src/marc_bib.cpp
     src/marc_edit_scalars.cpp
     src/marc_cluster_scalars.cpp
     src/marc_authlink_scalars.cpp
@@ -142,6 +149,7 @@ set(EXTENSION_SOURCES
     src/core/json.cpp
     src/core/marcjson.cpp
     src/core/textwriters.cpp
+    src/core/bibtex.cpp
     src/core/aleph.cpp
     src/core/catalog.cpp
     src/core/callnum.cpp

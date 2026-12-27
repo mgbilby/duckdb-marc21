@@ -11,12 +11,14 @@ value produced by `read_marc()` and accepted by `COPY (FORMAT marc...)`.
 | `marc_oai_token(url)` | one row | resumptionToken (NULL at the end of the list), completeListSize, cursor, expirationDate of one OAI response via `read_text` |
 | `marc_readfields(path)` | field | subfields as a list, `control_value` for 00X |
 | `marc_readfieldsbreaker(path)` | field | `marc_readfields` shape over `read_marc_breaker`: subfields as a list, `control_value` for 00X |
+| `marc_readfieldsjson(path)` | field | `marc_readfields` shape over `read_marcjson`: subfields as a list, `control_value` for 00X |
 | `marc_readfieldsxml(path)` | field | `marc_readfields` shape over `read_marcxml`: subfields as a list, `control_value` for 00X |
 | `marc_readnestedbreaker(path)` | record | the `read_marc` nested shape over `read_marc_breaker` |
+| `marc_readnestedjson(path)` | record | the `read_marc` nested shape over `read_marcjson` |
 | `marc_readnestedxml(path)` | record | the `read_marc` nested shape over `read_marcxml` |
 | `marc_readoai(base, [metadata_prefix], [set_])` | subfield | OAI-PMH ListRecords, one response page; page onward with `marc_readoai_page` |
 | `marc_readoai_page(base, resumption_token)` | subfield | OAI-PMH ListRecords follow-up page for a resumptionToken (LOAD httpfs); loop pattern in docs/LINKING.md |
-| `marc_readsru(base, query, [max_records])` | subfield | builds an SRU searchRetrieve URL over `read_marcxml` (LOAD httpfs); some gateways reject httpfs's initial HEAD probe with 500 - curl the searchRetrieve URL into a file and `read_marcxml` that instead |
+| `marc_readsru(base, query, [max_records])` | subfield | builds an SRU searchRetrieve URL over `read_marcxml` (LOAD httpfs) |
 | `read_alephseq(path, [tags])` | subfield | Aleph sequential |
 | `read_marc(path, [encoding], [tags], [ignore_errors])` | record | nested `fields`; glob + gzip; parallel across and within files |
 | `read_marc_breaker(path, [tags])` | subfield | `.mrk` mnemonic text; streamed |
@@ -72,17 +74,14 @@ Version applicability, row-group pruning and storage: [DUCKDB2.md](DUCKDB2.md).
 
 An independently implemented Z39.50-1995 client (Init → Search → Present, Type-1 RPN with
 Bib-1 attributes, USMARC syntax) over plain TCP — no external dependencies.
-Works against the Library of Congress (`lx2.loc.gov`, 210, `LCDB`), whose
-YAZ bridge answers in the indefinite-length BER form (framed and
-normalised automatically on receive), and most ILS servers.  The client
-requests the USMARC record syntax; servers answering with any other
-syntax are rejected. One row per returned record in the `read_marc` nested shape
+Works against the Library of Congress (`z3950.loc.gov`, 7090, `VOYAGER`) and
+most ILS servers. One row per returned record in the `read_marc` nested shape
 plus a `hits` column (the server's total); `max_records` defaults to 10,
 `timeout` (seconds) to 15. Queries are a term with optional `@attr` pairs:
 
 ```sql
 SELECT hits, marc_subfield(fields, '245', 'a') AS title
-FROM read_z3950('lx2.loc.gov', 210, 'LCDB', '@attr 1=7 9780813200835');
+FROM read_z3950('z3950.loc.gov', 7090, 'VOYAGER', '@attr 1=7 0316769487');
 ```
 
 Useful Bib-1 use attributes: `1=4` title, `1=7` ISBN, `1=12` local number,
@@ -143,6 +142,14 @@ validation rulepacks stay MARC 21. Scope and worked examples:
 | function | notes |
 |---|---|
 | `marc_folio_check(leader, fields)` | FOLIO data-import expectations (001/003, 999 ff reserved, UTF-8) |
+| `marc_folio_map(rules_json, leader, fields)` | mapping-rules engine: interprets marc_bib_rules.json-shaped rules, producing instance JSON for dry-run drift auditing |
+| `marc_folio_match_key(fields, kind)` | match-profile normalizer for dry-run previews: `'001'`, `'035'`, `'isbn'`, `'oclc'`, `'lccn'`, `'matchkey'`; NULL when the record has no value for the criterion |
+| `marc_folio_match_preview(incoming_path, existing_path, kind)` | table macro: full match-profile dry run joining two files, reporting MATCH / MULTI-MATCH / NO-MATCH / NO-KEY per incoming record |
+| `marc_folio_spec_to_avram(spec_json)` | convert a FOLIO mod-record-specifications document to the Avram subset `marc_validate_avram` consumes |
+| `marc_inventory_to_marc(instance_json)` | STRUCT(leader, fields): generate MARC from FOLIO inventory instance JSON (rulesDefault.json conventions) for FOLIO-source instances with no SRS record |
+| `marc_link_check(fields)` | audit $0/$9 authority linkage against the `marc_linkable` rule table; returns LIST(VARCHAR) of problems, empty = clean |
+| `marc_linkable()` | the mod-entities-links instance-authority linking rule table as a table function (bib_tag, auth_tag, auth_subfields, subfield_mods, auto_link) |
+| `marc_linkable_tags()` | the linkable bib tags as a constant LIST(VARCHAR), for use inside lambdas where subqueries are unsupported |
 | `marc_validate(leader, fields)` | structural checks; 245 rule gated to bibliographic records |
 | `marc_validate_auth(leader, fields)` | the embedded MARC 21 authority rulepack from `schemas/*.avram.json` |
 | `marc_validate_avram(leader, fields, schema_json)` | any Avram-subset schema; constant schemas parse once at bind |
@@ -177,6 +184,7 @@ Tag patterns use `.` wildcards (`6..`).
 | `marc_change_case(fields, tagpat, code_or_'*', 'upper'\|'lower'\|'title')` | recase matching values (ASCII + Latin-1; control fields untouched) |
 | `marc_check_urls(path)` | table macro: the URL audit worklist for a whole file |
 | `marc_copy_field(fields, tagpat, new_tag)` | copies of the matching fields under `new_tag`, inserted in tag order |
+| `marc_derive(leader, fields)` | STRUCT(leader, fields): quickMARC "derive" — drops 001/003/005/035/999, resets Leader/05 to 'n', preserves all other fields |
 | `marc_move_field(fields, from_tagpat, to_tag)` | renumber in place, order and indicators kept |
 | `marc_remove_fields_where(fields, tagpat, code, regex)` | delete fields whose `code` subfield matches the regex (ECMAScript, search semantics, case-sensitive: write `[Rr]ivers` to match either case) |
 | `marc_rename_subfield(fields, tagpat, from_code, to_code)` | $x → $z within matching data fields, values and subfield order kept |
@@ -369,6 +377,61 @@ COPY (SELECT rtrim(marc_xslt_stylesheet('MARC=>MODS'), chr(10)))
 
 Aliases, the export workflow, a local user registry and the browser case:
 [XSLT.md](XSLT.md).
+
+## .bib export and import (BibLaTeX / BibTeX)
+
+| function | returns |
+|---|---|
+| `marc_biblatex(leader, fields)` | one BibLaTeX entry per record as text |
+| `marc_bibtex(leader, fields)` | one classic BibTeX entry per record as text, degraded to ASCII-era toolchains |
+| `read_bib(path)` | `.bib` files as records in the `read_marc` nested shape |
+
+Both exports share one mapping, written from the MARC 21, BibLaTeX and
+babel specifications.  The helpers behind them (`marc_bl_*`, `marc_btx_*`,
+`marc_rb_*`) are catalogued in `duckdb_functions()` like every other
+function.
+
+| MARC source | BibLaTeX | BibTeX |
+|---|---|---|
+| Leader/06-07, 008/24-27 nature of contents (`m` theses, `t` reports), 008/26 for computer files | `@book`, `@periodical`, `@article`, `@inbook`, `@online`, `@thesis`, `@report`, `@dataset`, `@software`, `@music`, `@video`, `@audio`, else `@misc` | `@book`, `@article`, `@inbook`, `@phdthesis`/`@mastersthesis` (split on 502 $a), `@techreport`, else `@misc` |
+| citation key | the 001, characters outside `[A-Za-z0-9_.:/+-]` replaced by `_` | same |
+| 100/700, split by relator `$4`/`$e` (`edt` becomes the editor) | `author`, `editor` | `author`, `editor` |
+| 245 `$a`, `$b`, ISBD punctuation trimmed | `title`, `subtitle` | `title` (`Title: Subtitle`, brace-protected) |
+| 250 `$a` | `edition` | `edition` |
+| 264 _1 (falling back to 260) `$a`, `$b`, `$c`; 008/07-10 for a clean year | `location`, `publisher`, `date` | `address`, `publisher`, `year` |
+| 490 `$a`, `$v` | `series`, `number` | `series`, `number` |
+| 020 / 022 through `marc_isbn13` / `marc_issn` | `isbn`, `issn` | `isbn`, `issn` |
+| 856 `$u` (first) | `url` | `url` |
+| 008/35-37 through the ISO 639-2 to babel table | `langid` | `language` |
+| 650 `$a` | `keywords` | `keywords` |
+
+Fields with no source data are absent, not empty.  `marc_bibtex` additionally
+escapes characters with a LaTeX form (`é` becomes `{\'e}`) and leaves
+characters without one (most non-Latin scripts) as UTF-8, which needs a
+Unicode-aware toolchain such as `bibtexu`.
+
+```sql
+COPY (SELECT marc_biblatex(leader, fields) AS entry FROM read_marc('bibs.mrc'))
+TO 'bibs.bib' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+```
+
+`read_bib` parses the subset of `.bib` syntax the exports emit and
+hand-written files typically use: one entry per `@type{key,` block, one field
+per line, values in braces (nested braces survive), in double quotes, or
+bare, with ` # ` concatenation between parts.  `@comment`, `@preamble` and
+`@string` lines are skipped, fields with no MARC mapping (`journal`, `month`,
+...) are dropped, LaTeX escape groups are decoded back to Unicode, and a
+value entirely wrapped in one extra balanced brace pair (protection, as
+`marc_bibtex` adds to titles) is unwrapped — so export and import are exact
+inverses and `MARC -> .bib -> MARC` round-trips.  Multi-line field values,
+`@string` expansion and a braced group followed by concatenation are not
+supported; a full parser for those remains the C++ reader on the roadmap.
+
+The import mapping is the reverse of the table above: the key becomes the
+001, the entry type becomes Leader/06-07 plus a built 008 (date1, nature of
+contents, language), authors go to 100/700, editors to 700 with `$4 edt`,
+and so on.  `COPY (SELECT * FROM read_bib('x.bib')) TO 'x.mrc' (FORMAT marc)`
+writes binary MARC.
 
 ## Serials
 

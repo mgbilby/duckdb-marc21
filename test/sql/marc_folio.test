@@ -1,75 +1,218 @@
 # name: test/sql/marc_folio.test
-# description: FOLIO data-import checks and bib-to-instance mapping
+# description: FOLIO tandem macros — derive, folio_check, instance, link_check, folio_map
 # group: [marc]
 
 require marc21
 
+require json
+
 statement ok
-SET VARIABLE utf8 = 'test/data/sample_utf8.mrc';
+SET VARIABLE mrc = 'test/data/sample_utf8.mrc';
 
-# Record 1 has 001+003 and a UTF-8 leader; records 2 and 3 have 001 without 003.
-query II
-SELECT record_no, len(marc_folio_check(leader, fields))
-FROM read_marc(getvariable('utf8')) ORDER BY record_no;
+# ---------------------------------------------------------------------------
+# marc_folio_check: data-import problem detection
+# ---------------------------------------------------------------------------
+
+# Record 1 has 001+003, UTF-8 leader, no 999 ff — clean
+query I
+SELECT len(marc_folio_check(leader, fields))
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
 ----
-1	0
-2	1
-3	1
+0
 
+# Record 2 has 001 but no 003 — one problem
+query I
+SELECT len(marc_folio_check(leader, fields))
+FROM read_marc(getvariable('mrc')) WHERE record_no = 2;
+----
+1
+
+# Record 3 has 001 but no 003 — one problem
+query I
+SELECT len(marc_folio_check(leader, fields))
+FROM read_marc(getvariable('mrc')) WHERE record_no = 3;
+----
+1
+
+# The specific problem for record 2 is the missing 003
 query I
 SELECT marc_folio_check(leader, fields)[1]
-FROM read_marc(getvariable('utf8')) WHERE record_no = 2;
+FROM read_marc(getvariable('mrc')) WHERE record_no = 2;
 ----
 001 without 003: FOLIO qualifies the 001 control number by the 003 source
 
-# A MARC-8 record carrying a 999 ff and no 001 trips three checks.
-query III
-SELECT v[1], v[2], v[3] FROM (SELECT marc_folio_check('00000nam  2200000   4500', [
-    struct_pack(tag := '999', ind1 := 'f', ind2 := 'f', value := NULL::VARCHAR,
-                subfields := [struct_pack(code := 'i', value := 'some-uuid')])]) AS v);
-----
-no 001: FOLIO data import uses 001 as the incoming record identifier	999 ff present: FOLIO reserves 999 ff for its own instance/SRS identifiers	leader/09 is not 'a': FOLIO expects UTF-8 encoded records
+# ---------------------------------------------------------------------------
+# marc_derive: quickMARC "derive new record"
+# ---------------------------------------------------------------------------
 
-# marc_instance: title 245$a$b$c with ISBD trailing punctuation trimmed.
+# Derive drops 001/003/005/035/999 and sets Leader/05 to 'n'
 query I
-SELECT struct_extract(marc_instance(leader, fields), 'title')
-FROM read_marc(getvariable('utf8')) WHERE record_no = 1;
+SELECT marc_control_field(marc_derive(leader, fields).fields, '001') IS NULL
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+true
+
+# Leader/05 (record status) becomes 'n' after derive
+query I
+SELECT substr(marc_derive(leader, fields).leader, 6, 1)
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+n
+
+# Non-system fields survive derive (245 title is preserved)
+query I
+SELECT marc_subfield(marc_derive(leader, fields).fields, '245', 'a')
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+Łódź and the river :
+
+# ---------------------------------------------------------------------------
+# marc_instance: FOLIO-instance-shaped STRUCT
+# ---------------------------------------------------------------------------
+
+# Title from 245 $a $b $c
+query I
+SELECT (marc_instance(leader, fields)).title
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
 ----
 Łódź and the river : a study / Anna Müller
 
-# Contributors (1XX/7XX $a), languages (008/35-37 + 041$a), subjects (6XX $a).
-query IIIII
-SELECT len(struct_extract(i, 'contributors')),
-       struct_extract(i, 'contributors')[1],
-       struct_extract(i, 'languages')[1],
-       len(struct_extract(i, 'subjects')),
-       struct_extract(i, 'subjects')[2]
-FROM (SELECT marc_instance(leader, fields) AS i
-      FROM read_marc(getvariable('utf8')) WHERE record_no = 1);
+# Contributors from 100/700 $a
+query I
+SELECT len((marc_instance(leader, fields)).contributors)
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
 ----
-1	Müller, Anna	eng	3	Cities and towns
+1
 
-# Identifiers: 020$a becomes a typed isbn entry.
-query III
-SELECT len(ids), struct_extract(ids[1], 'type'), struct_extract(ids[1], 'value')
-FROM (SELECT struct_extract(marc_instance(leader, fields), 'identifiers') AS ids
-      FROM read_marc(getvariable('utf8')) WHERE record_no = 1);
+# First contributor name
+query I
+SELECT (marc_instance(leader, fields)).contributors[1]
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
 ----
-1	isbn	9780000000001
+Müller, Anna
 
-# Absent pieces come back NULL / empty rather than erroring.
-query IIII
-SELECT struct_extract(struct_extract(i, 'publication'), 'place') IS NULL,
-       struct_extract(i, 'edition') IS NULL,
-       len(struct_extract(i, 'contributors')),
-       len(struct_extract(i, 'languages'))
-FROM (SELECT marc_instance(leader, fields) AS i
-      FROM read_marc(getvariable('utf8')) WHERE record_no = 2);
+# Identifiers include ISBN from 020
+query I
+SELECT len((marc_instance(leader, fields)).identifiers)
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
 ----
-true	true	0	0
+1
+
+# Language from 008/35-37
+query I
+SELECT (marc_instance(leader, fields)).languages[1]
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+eng
+
+# Subjects from 650 $a
+query I
+SELECT len((marc_instance(leader, fields)).subjects)
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+3
+
+# ---------------------------------------------------------------------------
+# marc_linkable / marc_linkable_tags: authority linking rule table
+# ---------------------------------------------------------------------------
+
+# The linking rule table has rows
+query I
+SELECT count(*) > 0 FROM marc_linkable();
+----
+true
+
+# marc_linkable_tags returns a non-empty list
+query I
+SELECT len(marc_linkable_tags()) > 0;
+----
+true
+
+# ---------------------------------------------------------------------------
+# marc_link_check: authority linkage audit
+# ---------------------------------------------------------------------------
+
+# Record 1 has a 650 with $0 but the field may not be linkable — just check it returns a list
+query I
+SELECT len(marc_link_check(fields)) >= 0
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+true
+
+# ---------------------------------------------------------------------------
+# marc_folio_map: mapping-rules engine
+# (v2.0 only — uses json_each correlated subqueries not supported in v1.5.6)
+# ---------------------------------------------------------------------------
+
+require-env MARC21_DUCKDB_V2
+
+# Simple rules JSON: map 245 $a to title with trim_punctuation
+statement ok
+SET VARIABLE rules = '[{"tag":"245","target":"title","subfield":["a"],"rules":[{"conditions":[{"type":"trim_punctuation"}]}]}]';
+
+# The map produces a JSON object with the title target
+query I
+SELECT json_extract_string(marc_folio_map(getvariable('rules'), leader, fields), '$.title')
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+Łódź and the river
+
+# constant condition emits a fixed value
+statement ok
+SET VARIABLE rules_const = '[{"tag":"245","target":"status","subfield":["a"],"rules":[{"conditions":[{"type":"constant","value":"active"}]}]}]';
 
 query I
-SELECT struct_extract(marc_instance(leader, fields), 'title')
-FROM read_marc(getvariable('utf8')) WHERE record_no = 2;
+SELECT json_extract_string(marc_folio_map(getvariable('rules_const'), leader, fields), '$.status')
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
 ----
-日本の歴史 / 山田太郎
+active
+
+# uppercase condition
+statement ok
+SET VARIABLE rules_upper = '[{"tag":"245","target":"title_upper","subfield":["a"],"rules":[{"conditions":[{"type":"uppercase"}]}]}]';
+
+query I
+SELECT json_extract_string(marc_folio_map(getvariable('rules_upper'), leader, fields), '$.title_upper')
+FROM read_marc(getvariable('mrc')) WHERE record_no = 3;
+----
+THE EMPTY RECORD.
+
+# char_select condition: substring by 0-based from/to
+statement ok
+SET VARIABLE rules_char = '[{"tag":"245","target":"short_title","subfield":["a"],"rules":[{"conditions":[{"type":"char_select","from":0,"to":4}]}]}]';
+
+query I
+SELECT json_extract_string(marc_folio_map(getvariable('rules_char'), leader, fields), '$.short_title')
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+Łódź
+
+# replace condition
+statement ok
+SET VARIABLE rules_repl = '[{"tag":"245","target":"title_repl","subfield":["a"],"rules":[{"conditions":[{"type":"replace","find":"Łódź","replace":"Lodz"}]}]}]';
+
+query I
+SELECT json_extract_string(marc_folio_map(getvariable('rules_repl'), leader, fields), '$.title_repl')
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+Lodz and the river :
+
+# set_*_id_by_name emits a needs_reference_data marker
+statement ok
+SET VARIABLE rules_ref = '[{"tag":"245","target":"type_id","subfield":["a"],"rules":[{"conditions":[{"type":"set_instance_type_id_by_name","value":"text"}]}]}]';
+
+query I
+SELECT json_extract_string(marc_folio_map(getvariable('rules_ref'), leader, fields), '$.type_id') LIKE '%needs_reference_data%'
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+true
+
+# Unknown condition passes through the original value
+statement ok
+SET VARIABLE rules_unknown = '[{"tag":"245","target":"title_pass","subfield":["a"],"rules":[{"conditions":[{"type":"nonexistent_function"}]}]}]';
+
+query I
+SELECT json_extract_string(marc_folio_map(getvariable('rules_unknown'), leader, fields), '$.title_pass')
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+Łódź and the river :

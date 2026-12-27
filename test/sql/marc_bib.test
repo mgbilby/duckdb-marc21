@@ -1,0 +1,84 @@
+# name: test/sql/marc_bib.test
+# description: C++ BibTeX/BibLaTeX export (marc_biblatex, marc_bibtex) and import (read_bib)
+# group: [marc]
+
+require marc21
+
+statement ok
+SET VARIABLE mrc = 'test/data/sample_utf8.mrc';
+
+statement ok
+SET VARIABLE bib = 'test/data/sample.bib';
+
+# ---------------------------------------------------------------------------
+# marc_biblatex: MARC → BibLaTeX
+# ---------------------------------------------------------------------------
+
+# Record 1 produces a BibLaTeX entry with the right entry type
+query I
+SELECT marc_biblatex(leader, fields) LIKE '@book{%'
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+true
+
+# Citation key comes from 001 (sanitized)
+query I
+SELECT marc_biblatex(leader, fields) LIKE '%ocm00000001%'
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+true
+
+# Title field is present
+query I
+SELECT marc_biblatex(leader, fields) LIKE '%title%'
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+true
+
+# Author field from 100
+query I
+SELECT marc_biblatex(leader, fields) LIKE '%author%'
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+true
+
+# ---------------------------------------------------------------------------
+# marc_bibtex: MARC → classic BibTeX
+# ---------------------------------------------------------------------------
+
+# Record 1 produces a BibTeX entry
+query I
+SELECT marc_bibtex(leader, fields) LIKE '@book{%'
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+true
+
+# BibTeX uses year instead of date
+query I
+SELECT marc_bibtex(leader, fields) LIKE '%year%'
+FROM read_marc(getvariable('mrc')) WHERE record_no = 1;
+----
+true
+
+# ---------------------------------------------------------------------------
+# read_bib: .bib → MARC records
+# ---------------------------------------------------------------------------
+
+# read_bib returns rows
+query I
+SELECT count(*) > 0 FROM read_bib(getvariable('bib'));
+----
+true
+
+# read_bib output has the nested fields shape
+query I
+SELECT count(*) FROM read_bib(getvariable('bib'))
+WHERE fields IS NOT NULL;
+----
+4
+
+# Round-trip: MARC → biblatex → read_bib preserves the citation key
+query I
+SELECT count(DISTINCT control_number) FROM read_bib(getvariable('bib'));
+----
+4

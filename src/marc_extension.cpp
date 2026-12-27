@@ -1273,6 +1273,7 @@ void LoadInternal(ExtensionLoader &loader) {
 	RegisterMarcAuthlinkScalars(loader);
 	RegisterMarcZ3950(loader);
 	RegisterMarcXslt(loader);
+	RegisterMarcBib(loader);
 	RegisterMarcVariant(loader);
 
 	// Macro layer (nested shapes over the text readers, marc_* helpers) —

@@ -15,7 +15,8 @@ SELECT function_name, function_type, description, examples, categories, paramete
 FROM duckdb_functions()
 WHERE (function_name LIKE 'marc\_%' ESCAPE '\'
        OR function_name IN ('read_marc', 'read_marc_subfields', 'read_marc_raw', 'read_marc_breaker',
-                            'read_marcxml', 'read_marcjson', 'read_alephseq', 'read_microlif', 'read_z3950'))
+                            'read_marcxml', 'read_marcjson', 'read_alephseq', 'read_microlif', 'read_z3950',
+                            'read_bib'))
   AND function_type IN ('scalar', 'table', 'macro', 'table_macro');
 
 # The view is not trivially empty
